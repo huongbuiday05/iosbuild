@@ -9,3 +9,6 @@ DerivedData/
 # GameAssembly + UnityFramework can 2 file nay de link, chung duoc luu bang Git LFS
 # (xem .gitattributes). Neu ignore hoac bo khoi git thi CI se fail voi loi:
 #   "The source path .../Libraries/libil2cpp.a does not exist."
+
+# .ipa tai ve tu build-ipa.bat
+dist/

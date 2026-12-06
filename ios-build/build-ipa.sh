@@ -1,134 +1,133 @@
 #!/usr/bin/env bash
+# Build Unity-iPhone.xcodeproj -> ios-build/out/app.ipa (chay tren macOS co Xcode, vd GitHub Actions).
+#
+#   bash ios-build/build-ipa.sh            # unsigned (mac dinh) - cai bang Sideloadly / TrollStore / AltStore
+#   bash ios-build/build-ipa.sh signed     # ky bang chung chi Apple (can bien moi truong ben duoi)
+#
+# Che do signed can (workflow tu nap tu GitHub Secrets):
+#   SIGN_IDENTITY       ten/SHA1 chung chi trong keychain (vd "Apple Distribution: Ten (TEAMID)").
+#                       Bo trong = tu lay chung chi ky dau tien tim thay.
+#   PROFILE_PATH        duong dan file .mobileprovision
+#   SIGN_KEYCHAIN       (tuy chon) keychain chua chung chi
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT="$ROOT/Unity-iPhone.xcodeproj"
 SCHEME="Unity-iPhone"
-CONFIG="Release"
-METHOD="${1:-unsigned}"
-TEAM="${DEVELOPMENT_TEAM:-}"
-BUNDLE_ID="${BUNDLE_ID:-com.DefaultCompany.DragonBoy002}"
+CONFIG="${CONFIG:-Release}"
+MODE="${1:-unsigned}"
+BUNDLE_ID="${BUNDLE_ID:-}"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 OUT="$ROOT/ios-build/out"
-ARCHIVE="$OUT/NroChamPa.xcarchive"
-EXPORT_DIR="$OUT/ipa"
-APP_NAME="NroChamPa"
+DERIVED="$OUT/DerivedData"
+IPA="$OUT/app.ipa"
+LOG="$OUT/xcodebuild.log"
 
-if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "LOI: script nay phai chay tren macOS co Xcode. Windows/Linux khong tao duoc .ipa." >&2
-  exit 1
-fi
-if ! command -v xcodebuild >/dev/null 2>&1; then
-  echo "LOI: khong tim thay xcodebuild. Cai Xcode roi chay: sudo xcode-select -s /Applications/Xcode.app" >&2
-  exit 1
-fi
+die() { echo "::error::$*" >&2; echo "LOI: $*" >&2; exit 1; }
 
-# Kiem tra 2 thu vien tinh cua Unity (luu bang Git LFS) truoc khi build, de bao loi ro
-# rang thay vi loi kho hieu "The source path ... does not exist" tu il2cpp.
-for lib in Libraries/libiPhone-lib.a Libraries/libil2cpp.a; do
-  path="$ROOT/$lib"
-  if [[ ! -f "$path" ]]; then
-    echo "LOI: thieu $lib." >&2
-    echo "     File nay duoc luu bang Git LFS: chay 'git lfs install && git lfs pull'," >&2
-    echo "     va dam bao .gitignore KHONG loai Libraries/*.a." >&2
-    exit 1
-  fi
-  if [[ "$(head -c 8 "$path")" != "!<arch>" ]]; then
-    echo "LOI: $lib khong phai file ar that ($(wc -c < "$path") byte) - nhieu kha nang la LFS pointer chua tai ve." >&2
-    echo "     Chay: git lfs pull" >&2
-    exit 1
-  fi
-done
-
-case "$METHOD" in
-  unsigned)         OVERRIDES=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" ENTITLEMENTS_REQUIRED=NO) ;;
-  development)      OVERRIDES=() ;;
-  ad-hoc)           OVERRIDES=() ;;
-  app-store-connect) OVERRIDES=() ;;
-  app-store)        OVERRIDES=() ;;
-  *) echo "LOI: method khong hop le: $METHOD (unsigned|development|ad-hoc|app-store-connect)" >&2; exit 1 ;;
+# Ten cu van chap nhan duoc (tuong thich voi workflow cu).
+case "$MODE" in
+  unsigned|"") MODE=unsigned ;;
+  signed|development|ad-hoc|app-store|app-store-connect|enterprise) MODE=signed ;;
+  *) die "che do khong hop le: $MODE (unsigned | signed)" ;;
 esac
 
-if [[ "$METHOD" != "unsigned" && -z "$TEAM" ]]; then
-  echo "LOI: thieu DEVELOPMENT_TEAM. Vi du: DEVELOPMENT_TEAM=ABCDE12345 ./ios-build/build-ipa.sh $METHOD" >&2
-  exit 1
-fi
+[[ "$(uname -s)" == "Darwin" ]] || die "script nay phai chay tren macOS co Xcode. Tren Windows hay dung build-ipa.bat (chay qua GitHub Actions)."
+command -v xcodebuild >/dev/null 2>&1 || die "khong tim thay xcodebuild. Cai Xcode roi: sudo xcode-select -s /Applications/Xcode.app"
 
+# --- 1. Kiem tra thu vien Unity luu bang Git LFS (pointer = loi kho hieu luc link) ---
+for lib in Libraries/libiPhone-lib.a Libraries/libil2cpp.a; do
+  path="$ROOT/$lib"
+  [[ -f "$path" ]] || die "thieu $lib. Chay: git lfs install && git lfs pull (va dung ignore Libraries/*.a)."
+  [[ "$(head -c 8 "$path")" == '!<arch>' ]] || die "$lib chi la LFS pointer ($(wc -c < "$path") byte), chua tai file that. Chay: git lfs pull"
+done
+
+# --- 2. Build Release khong ky (dung cho ca 2 che do) ---
 mkdir -p "$OUT"
-rm -rf "$ARCHIVE" "$EXPORT_DIR"
+rm -rf "$DERIVED" "$IPA" "$OUT/Payload"
 
 SETTINGS=(
   -project "$PROJECT"
   -scheme "$SCHEME"
   -configuration "$CONFIG"
   -destination "generic/platform=iOS"
+  -derivedDataPath "$DERIVED"
   BUILD_NUMBER="$BUILD_NUMBER"
   CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
+  CODE_SIGNING_ALLOWED=NO
+  CODE_SIGNING_REQUIRED=NO
+  CODE_SIGN_IDENTITY=""
+  ENTITLEMENTS_REQUIRED=NO
 )
 [[ -n "$BUNDLE_ID" ]] && SETTINGS+=(PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID")
-[[ -n "$TEAM" ]] && SETTINGS+=(DEVELOPMENT_TEAM="$TEAM")
-[[ "$METHOD" != "unsigned" ]] && SETTINGS+=(-allowProvisioningUpdates)
 
-if [[ "$METHOD" == "unsigned" ]]; then
-  echo "==> Build khong ky (unsigned)"
-  xcodebuild "${SETTINGS[@]}" -derivedDataPath "$OUT/DerivedData" \
-    "${OVERRIDES[@]}" \
-    build
-  # Ten .app lay theo PRODUCT_NAME cua target (hien la "nrobavuong"), khong co dinh -> tu tim.
-  PRODUCTS="$OUT/DerivedData/Build/Products/$CONFIG-iphoneos"
-  APP=""
-  for cand in "$PRODUCTS"/*.app; do
-    [[ -d "$cand" ]] || continue
-    [[ "$(basename "$cand")" == *Tests* ]] && continue
-    APP="$cand"
-    break
-  done
-  if [[ -z "$APP" ]]; then
-    echo "LOI: khong thay file .app nao trong $PRODUCTS sau khi build. Noi dung thu muc:" >&2
-    ls -la "$PRODUCTS" >&2 || true
-    exit 1
-  fi
-  APP_NAME="$(basename "$APP" .app)"
-  echo "==> Tim thay app: $APP"
-  rm -rf "$OUT/Payload" "$OUT/$APP_NAME-unsigned.ipa"
-  mkdir -p "$OUT/Payload"
-  cp -R "$APP" "$OUT/Payload/"
-  (cd "$OUT" && zip -qry "$APP_NAME-unsigned.ipa" Payload)
-  rm -rf "$OUT/Payload"
-  echo "==> Xong: $OUT/$APP_NAME-unsigned.ipa"
-  exit 0
+echo "==> xcodebuild $CONFIG (Xcode: $(xcodebuild -version | head -1))"
+set +e
+xcodebuild "${SETTINGS[@]}" build 2>&1 | tee "$LOG" | grep -E --line-buffered \
+  "^(\*\* |=== |CompileC .*\.(m|mm) |Ld |error:|warning: .*deprecated)|error:|BUILD (SUCCEEDED|FAILED)|il2cpp|Lib arch" | grep -v "^ *$"
+STATUS=${PIPESTATUS[0]}
+set -e
+if [[ $STATUS -ne 0 ]]; then
+  echo "----- 60 dong loi cuoi cua xcodebuild -----" >&2
+  grep -nE "error:|\*\* BUILD FAILED|The following build commands failed" "$LOG" | tail -60 >&2 || true
+  echo "----- het -----" >&2
+  die "xcodebuild that bai (exit $STATUS). Log day du: ios-build/out/xcodebuild.log (artifact 'build-log')."
 fi
 
-echo "==> Archive (method: $METHOD, team: $TEAM)"
-xcodebuild "${SETTINGS[@]}" -archivePath "$ARCHIVE" archive
+# Ten .app theo PRODUCT_NAME cua target (vd "nrobavuong"), khong co dinh -> tu tim.
+PRODUCTS="$DERIVED/Build/Products/$CONFIG-iphoneos"
+APP=""
+for cand in "$PRODUCTS"/*.app; do
+  [[ -d "$cand" ]] || continue
+  [[ "$(basename "$cand")" == *Tests* ]] && continue
+  APP="$cand"; break
+done
+[[ -n "$APP" ]] || { ls -la "$PRODUCTS" >&2 || true; die "khong thay file .app trong $PRODUCTS"; }
+APP_NAME="$(basename "$APP" .app)"
+echo "==> App: $APP_NAME.app ($(du -sh "$APP" | cut -f1))"
+[[ -f "$APP/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")" ]] || die "app thieu file thuc thi"
 
-PLIST="$OUT/ExportOptions-$METHOD.plist"
-cat > "$PLIST" <<PLIST_EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>method</key>
-	<string>$METHOD</string>
-	<key>teamID</key>
-	<string>$TEAM</string>
-	<key>signingStyle</key>
-	<string>automatic</string>
-	<key>stripSwiftSymbols</key>
-	<true/>
-	<key>compileBitcode</key>
-	<false/>
-	<key>uploadSymbols</key>
-	<true/>
-</dict>
-</plist>
-PLIST_EOF
+mkdir -p "$OUT/Payload"
+cp -R "$APP" "$OUT/Payload/"
+PAPP="$OUT/Payload/$APP_NAME.app"
 
-echo "==> Export .ipa"
-xcodebuild -exportArchive \
-  -archivePath "$ARCHIVE" \
-  -exportOptionsPlist "$PLIST" \
-  -exportPath "$EXPORT_DIR" \
-  -allowProvisioningUpdates
+# --- 3. Ky (chi che do signed) ---
+if [[ "$MODE" == "signed" ]]; then
+  [[ -n "${PROFILE_PATH:-}" && -f "$PROFILE_PATH" ]] || die "che do signed can PROFILE_PATH (.mobileprovision). Them secret IOS_PROFILE_BASE64."
+  KC_ARGS=()
+  [[ -n "${SIGN_KEYCHAIN:-}" ]] && KC_ARGS=(--keychain "$SIGN_KEYCHAIN")
+  IDENTITY="${SIGN_IDENTITY:-}"
+  if [[ -z "$IDENTITY" ]]; then
+    IDENTITY="$(security find-identity -v -p codesigning ${SIGN_KEYCHAIN:+"$SIGN_KEYCHAIN"} | awk 'NR==1 && $2 ~ /^[0-9A-F]{40}$/ {print $2}')"
+    [[ -n "$IDENTITY" ]] || die "khong tim thay chung chi ky trong keychain (secret IOS_P12_BASE64 / IOS_P12_PASSWORD dung chua?)"
+  fi
 
-echo "==> Xong: $(ls -1 "$EXPORT_DIR"/*.ipa 2>/dev/null || echo "khong thay .ipa trong $EXPORT_DIR")"
+  PROFILE_PLIST="$OUT/profile.plist"
+  security cms -D -i "$PROFILE_PATH" > "$PROFILE_PLIST"
+  ENT="$OUT/entitlements.plist"
+  /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' "$PROFILE_PLIST" > "$ENT"
+  APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$PROFILE_PLIST")"
+  PROFILE_BUNDLE="${APP_ID#*.}"   # bo TEAMID.
+  if [[ "$PROFILE_BUNDLE" != "*" && "$PROFILE_BUNDLE" != *"*" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $PROFILE_BUNDLE" "$PAPP/Info.plist"
+    echo "==> Bundle id theo profile: $PROFILE_BUNDLE"
+  fi
+  cp "$PROFILE_PATH" "$PAPP/embedded.mobileprovision"
+
+  echo "==> Ky bang: $IDENTITY"
+  # Ky tu trong ra ngoai: dylib/framework truoc, app sau cung.
+  find "$PAPP" -depth \( -name "*.framework" -o -name "*.dylib" -o -name "*.appex" \) -print0 |
+    while IFS= read -r -d '' item; do
+      codesign --force --sign "$IDENTITY" "${KC_ARGS[@]}" --timestamp=none "$item"
+    done
+  codesign --force --sign "$IDENTITY" "${KC_ARGS[@]}" --timestamp=none --entitlements "$ENT" "$PAPP"
+  codesign --verify --deep --strict "$PAPP" || die "codesign --verify that bai"
+  rm -f "$PROFILE_PLIST" "$ENT"
+fi
+
+# --- 4. Dong goi .ipa ---
+(cd "$OUT" && zip -qry "$IPA" Payload)
+rm -rf "$OUT/Payload"
+[[ -s "$IPA" ]] || die "khong tao duoc $IPA"
+echo "$APP_NAME" > "$OUT/app-name.txt"
+echo "==> Xong ($MODE): ios-build/out/app.ipa ($(du -h "$IPA" | cut -f1)), app: $APP_NAME"

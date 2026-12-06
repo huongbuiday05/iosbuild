@@ -3,21 +3,26 @@ on:
   workflow_dispatch:
     inputs:
       method:
-        description: "unsigned | development | ad-hoc | app-store-connect"
+        description: "unsigned (Sideloadly/TrollStore) | signed (can secrets IOS_P12_BASE64, IOS_P12_PASSWORD, IOS_PROFILE_BASE64)"
+        type: choice
         required: true
         default: unsigned
+        options: [unsigned, signed]
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   ipa:
-    # macos-15 (arm64) thay cho macos-14: GitHub khai tu image macos-14 / macos-15-intel tu 2/11/2026.
+    # macos-15 (arm64): image macos-14 / macos-15-intel bi khai tu tu 2/11/2026.
     runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
-          lfs: true # libiPhone-lib.a (196MB) / libil2cpp.a (65MB) duoc luu bang Git LFS
+          lfs: true # libiPhone-lib.a (196MB) / libil2cpp.a (65MB) luu bang Git LFS
 
-      # Tai lai vat the LFS va kiem tra file that (tranh truong hop con pointer).
       - name: Kiem tra thu vien da tai du chua
         run: |
           git lfs pull
@@ -31,15 +36,57 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
+      # Chi chay khi chon "signed": nap chung chi .p12 vao keychain tam + luu file provisioning profile.
+      - name: Nap chung chi ky (signed)
+        if: inputs.method == 'signed'
+        env:
+          P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 }}
+        run: |
+          if [ -z "$P12_BASE64" ] || [ -z "$PROFILE_BASE64" ]; then
+            echo "::error::Che do signed can secrets IOS_P12_BASE64, IOS_P12_PASSWORD, IOS_PROFILE_BASE64 (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          KC="$RUNNER_TEMP/sign.keychain-db"
+          KC_PASS="$(uuidgen)"
+          echo "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          echo "$PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/app.mobileprovision"
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          echo "SIGN_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+          echo "PROFILE_PATH=$RUNNER_TEMP/app.mobileprovision" >> "$GITHUB_ENV"
+
       - name: Build IPA
         env:
-          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
           BUNDLE_ID: ${{ vars.BUNDLE_ID }}
+          SIGN_IDENTITY: ${{ secrets.IOS_SIGN_IDENTITY }}
+          BUILD_NUMBER: ${{ github.run_number }}
         run: bash ios-build/build-ipa.sh "${{ inputs.method }}"
 
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: ipa-${{ inputs.method }}
-          path: ios-build/out/**/*.ipa
-          if-no-files-found: warn
+          name: ipa
+          path: |
+            ios-build/out/app.ipa
+            ios-build/out/app-name.txt
+          if-no-files-found: error
+          compression-level: 0 # .ipa da la file zip
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: ios-build/out/xcodebuild.log
+          if-no-files-found: ignore
+
+      - name: Don keychain
+        if: always() && inputs.method == 'signed'
+        run: |
+          [ -n "${SIGN_KEYCHAIN:-}" ] && security delete-keychain "$SIGN_KEYCHAIN" || true
+          rm -f "$RUNNER_TEMP/app.mobileprovision"
