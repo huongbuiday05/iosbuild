@@ -74,8 +74,22 @@ if [[ "$METHOD" == "unsigned" ]]; then
   xcodebuild "${SETTINGS[@]}" -derivedDataPath "$OUT/DerivedData" \
     "${OVERRIDES[@]}" \
     build
-  APP="$OUT/DerivedData/Build/Products/$CONFIG-iphoneos/$APP_NAME.app"
-  [[ -d "$APP" ]] || { echo "LOI: khong thay $APP sau khi build" >&2; exit 1; }
+  # Ten .app lay theo PRODUCT_NAME cua target (hien la "nrobavuong"), khong co dinh -> tu tim.
+  PRODUCTS="$OUT/DerivedData/Build/Products/$CONFIG-iphoneos"
+  APP=""
+  for cand in "$PRODUCTS"/*.app; do
+    [[ -d "$cand" ]] || continue
+    [[ "$(basename "$cand")" == *Tests* ]] && continue
+    APP="$cand"
+    break
+  done
+  if [[ -z "$APP" ]]; then
+    echo "LOI: khong thay file .app nao trong $PRODUCTS sau khi build. Noi dung thu muc:" >&2
+    ls -la "$PRODUCTS" >&2 || true
+    exit 1
+  fi
+  APP_NAME="$(basename "$APP" .app)"
+  echo "==> Tim thay app: $APP"
   rm -rf "$OUT/Payload" "$OUT/$APP_NAME-unsigned.ipa"
   mkdir -p "$OUT/Payload"
   cp -R "$APP" "$OUT/Payload/"
