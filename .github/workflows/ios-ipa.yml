@@ -8,6 +8,18 @@ on:
         required: true
         default: unsigned
         options: [unsigned, signed]
+      app_name:
+        description: "(tuy chon) Ten app hien tren iPhone"
+        required: false
+        default: ""
+      bundle_id:
+        description: "(tuy chon) Bundle ID, vd com.huongvps.nro"
+        required: false
+        default: ""
+      app_version:
+        description: "(tuy chon) Version, vd 1.2.0"
+        required: false
+        default: ""
 
 concurrency:
   group: ios-ipa-${{ github.ref }}
@@ -64,7 +76,9 @@ jobs:
 
       - name: Build IPA
         env:
-          BUNDLE_ID: ${{ vars.BUNDLE_ID }}
+          BUNDLE_ID: ${{ inputs.bundle_id || vars.BUNDLE_ID }}
+          APP_DISPLAY_NAME: ${{ inputs.app_name }}
+          APP_VERSION: ${{ inputs.app_version }}
           SIGN_IDENTITY: ${{ secrets.IOS_SIGN_IDENTITY }}
           BUILD_NUMBER: ${{ github.run_number }}
         run: bash ios-build/build-ipa.sh "${{ inputs.method }}"

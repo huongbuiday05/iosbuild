@@ -11,9 +11,13 @@ param(
     [string]$Method = 'unsigned',
     [switch]$NoCommit,
     [string]$Message = '',
+    [string]$AppName = '',      # (tuy chon) ten app hien tren iPhone
+    [string]$BundleId = '',     # (tuy chon) vd com.huongvps.nro
+    [string]$AppVersion = '',   # (tuy chon) vd 1.2.0
     [int]$PollSeconds = 15
 )
 
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}
 $ErrorActionPreference = 'Continue'   # git/gh ghi tien do ra stderr: khong coi la loi, tu kiem tra exit code
 $Workflow = 'ios-ipa.yml'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -131,7 +135,24 @@ Write-Ok "file LFS da co tren GitHub"
 # ---------------------------------------------------------------- 4. chay workflow
 Write-Step "Chay workflow Build iOS IPA ($Method) cho commit $($headSha.Substring(0,7))"
 $startUtc = (Get-Date).ToUniversalTime().AddSeconds(-5)
-Invoke-Tool $gh @('workflow', 'run', $Workflow, '-R', $Repo, '--ref', $branch, '-f', "method=$Method") | Out-Null
+$wfArgs = @('workflow', 'run', $Workflow, '-R', $Repo, '--ref', $branch, '-f', "method=$Method")
+if ($AppName) { $wfArgs += @('-f', "app_name=$AppName"); Write-Ok "ten app: $AppName" }
+if ($BundleId) {
+    if ($BundleId -notmatch '^[A-Za-z0-9.-]+$') { Stop-WithError "Bundle ID khong hop le: $BundleId (chi chu, so, dau cham, gach ngang)" }
+    $wfArgs += @('-f', "bundle_id=$BundleId"); Write-Ok "bundle id: $BundleId"
+}
+if ($AppVersion) {
+    if ($AppVersion -notmatch '^\d+(\.\d+){0,2}$') { Stop-WithError "Version khong hop le: $AppVersion (vd 1.2.0)" }
+    $wfArgs += @('-f', "app_version=$AppVersion"); Write-Ok "version: $AppVersion"
+}
+# Repo moi push lan dau: GitHub can vai giay de nhan workflow -> thu lai.
+for ($try = 1; $try -le 6; $try++) {
+    $wfOut = Invoke-Tool $gh $wfArgs -AllowFail
+    if ($LASTEXITCODE -eq 0) { break }
+    if ($try -eq 6) { Stop-WithError ("khong chay duoc workflow:`n" + ($wfOut -join "`n")) }
+    Write-Warn2 "GitHub chua san sang workflow, thu lai sau 10 giay ($try/5)..."
+    Start-Sleep -Seconds 10
+}
 
 $runId = $null
 for ($i = 0; $i -lt 30 -and -not $runId; $i++) {

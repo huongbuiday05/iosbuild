@@ -16,7 +16,9 @@ PROJECT="$ROOT/Unity-iPhone.xcodeproj"
 SCHEME="Unity-iPhone"
 CONFIG="${CONFIG:-Release}"
 MODE="${1:-unsigned}"
-BUNDLE_ID="${BUNDLE_ID:-}"
+BUNDLE_ID="${BUNDLE_ID:-}"          # tuy chon: ghi de CFBundleIdentifier
+APP_DISPLAY_NAME="${APP_DISPLAY_NAME:-}" # tuy chon: ten hien tren man hinh iPhone
+APP_VERSION="${APP_VERSION:-}"     # tuy chon: CFBundleShortVersionString (vd 1.2.0)
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 OUT="$ROOT/ios-build/out"
 DERIVED="$OUT/DerivedData"
@@ -59,7 +61,6 @@ SETTINGS=(
   CODE_SIGN_IDENTITY=""
   ENTITLEMENTS_REQUIRED=NO
 )
-[[ -n "$BUNDLE_ID" ]] && SETTINGS+=(PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID")
 
 echo "==> xcodebuild $CONFIG (Xcode: $(xcodebuild -version | head -1))"
 set +e
@@ -90,6 +91,25 @@ echo "==> App: $APP_NAME.app ($(du -sh "$APP" | cut -f1))"
 mkdir -p "$OUT/Payload"
 cp -R "$APP" "$OUT/Payload/"
 PAPP="$OUT/Payload/$APP_NAME.app"
+
+# Ghi de thong tin app (chi app chinh, khong dung UnityFramework -> tranh trung bundle id)
+PLIST="$PAPP/Info.plist"
+set_plist() { /usr/libexec/PlistBuddy -c "Set :$1 \"$2\"" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :$1 string \"$2\"" "$PLIST"; }
+if [[ -n "$BUNDLE_ID" ]]; then
+  [[ "$BUNDLE_ID" =~ ^[A-Za-z0-9.-]+$ ]] || die "Bundle ID khong hop le: $BUNDLE_ID"
+  set_plist CFBundleIdentifier "$BUNDLE_ID"
+fi
+if [[ -n "$APP_DISPLAY_NAME" ]]; then
+  case "$APP_DISPLAY_NAME" in *'"'*|*'\'*) die "Ten app khong duoc chua dau nhay kep hoac dau \\" ;; esac
+  set_plist CFBundleDisplayName "$APP_DISPLAY_NAME"
+  set_plist CFBundleName "$APP_DISPLAY_NAME"
+fi
+VERSION_RE='^[0-9]+(\.[0-9]+){0,2}$'
+if [[ -n "$APP_VERSION" ]]; then
+  [[ "$APP_VERSION" =~ $VERSION_RE ]] || die "Version khong hop le: $APP_VERSION (vd 1.2.0)"
+  set_plist CFBundleShortVersionString "$APP_VERSION"
+fi
+echo "==> Info.plist: id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST") ten=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$PLIST" 2>/dev/null || echo -) version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST" 2>/dev/null || echo -)"
 
 # --- 3. Ky (chi che do signed) ---
 if [[ "$MODE" == "signed" ]]; then
