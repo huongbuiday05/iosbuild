@@ -7,7 +7,7 @@ SCHEME="Unity-iPhone"
 CONFIG="Release"
 METHOD="${1:-unsigned}"
 TEAM="${DEVELOPMENT_TEAM:-}"
-BUNDLE_ID="${BUNDLE_ID:-com.DefaultCompany.DragonBoy002}"
+BUNDLE_ID="${BUNDLE_ID:-com.huongvps.nro}"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 OUT="$ROOT/ios-build/out"
 ARCHIVE="$OUT/NroChamPa.xcarchive"
@@ -65,7 +65,12 @@ SETTINGS=(
   BUILD_NUMBER="$BUILD_NUMBER"
   CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
 )
-[[ -n "$BUNDLE_ID" ]] && SETTINGS+=(PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID")
+# Chi doi bundle id cua target app, khong dung UnityFramework (com.unity3d.*): truyen
+# PRODUCT_BUNDLE_IDENTIFIER tren dong lenh se ap cho moi target -> trung id, iOS tu choi cai.
+if [[ -n "$BUNDLE_ID" ]]; then
+  [[ "$BUNDLE_ID" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "LOI: Bundle ID khong hop le: $BUNDLE_ID" >&2; exit 1; }
+  sed -i '' -E "/com\.unity3d\./! s/(PRODUCT_BUNDLE_IDENTIFIER = )[^;]+;/\1$BUNDLE_ID;/" "$PROJECT/project.pbxproj"
+fi
 [[ -n "$TEAM" ]] && SETTINGS+=(DEVELOPMENT_TEAM="$TEAM")
 [[ "$METHOD" != "unsigned" ]] && SETTINGS+=(-allowProvisioningUpdates)
 
