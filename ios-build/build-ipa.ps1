@@ -61,11 +61,20 @@ $lfsVer = Invoke-Tool $git @('lfs', 'version') -AllowFail
 if (-not ($lfsVer -join '') -or ($lfsVer -join '') -notmatch 'git-lfs') { Stop-WithError "chua cai Git LFS. Chay: git lfs install" }
 Invoke-Tool $git @('lfs', 'install', '--local') -AllowFail | Out-Null   # dam bao hook pre-push day file LFS
 
-$branch = @(Invoke-Tool $git @('rev-parse', '--abbrev-ref', 'HEAD'))[0].Trim()
+# Ten nhanh: symbolic-ref chay ca khi nhanh chua co commit nao (repo vua git init), con rev-parse HEAD thi loi.
+$branch = "$(@(Invoke-Tool $git @('symbolic-ref', '--short', '-q', 'HEAD') -AllowFail)[0])".Trim()
+if (-not $branch) { $branch = "$(@(Invoke-Tool $git @('branch', '--show-current') -AllowFail)[0])".Trim() }
+if (-not $branch) {
+    & $git rev-parse --verify -q HEAD *> $null
+    if ($LASTEXITCODE -eq 0) { Stop-WithError "repo dang o trang thai 'detached HEAD'. Chay: git checkout main (hoac ten nhanh cua ban) roi chay lai." }
+    $branch = 'main'
+}
+& $git rev-parse --verify -q HEAD *> $null
+$unborn = ($LASTEXITCODE -ne 0)   # chua co commit nao
 $remoteUrl = @(Invoke-Tool $git @('remote', 'get-url', 'origin'))[0].Trim()
 if ($remoteUrl -notmatch 'github\.com[:/](.+?)(\.git)?$') { Stop-WithError "remote origin khong phai GitHub: $remoteUrl" }
 $Repo = $Matches[1]
-Write-Ok "git, gh, git-lfs san sang | repo $Repo | nhanh $branch | che do $Method"
+Write-Ok ("git, gh, git-lfs san sang | repo $Repo | nhanh $branch" + $(if ($unborn) { ' (chua co commit)' } else { '' }) + " | che do $Method")
 
 # ---------------------------------------------------------------- 2. Git LFS
 Write-Step "Kiem tra thu vien Unity luu bang Git LFS"
@@ -92,29 +101,47 @@ foreach ($lib in @('Libraries/libiPhone-lib.a', 'Libraries/libil2cpp.a')) {
 # ---------------------------------------------------------------- 3. commit + push
 Write-Step "Dong bo len GitHub"
 Invoke-Tool $git @('fetch', '--quiet', 'origin', $branch) -AllowFail | Out-Null
+& $git rev-parse --verify -q "refs/remotes/origin/$branch" *> $null
+$remoteHasBranch = ($LASTEXITCODE -eq 0)
+if ($unborn -and $remoteHasBranch) {
+    # Repo GitHub da co lich su (vd tao kem README) ma may nay vua git init: noi nhanh vao lich su do.
+    # 'git reset' (mixed) chi doi HEAD + index, KHONG dong vao file tren dia -> moi khac biet thanh thay doi se commit.
+    Invoke-Tool $git @('reset', '-q', "origin/$branch") | Out-Null
+    # File chi co tren GitHub (README, LICENSE...) -> lay ve thay vi commit xoa chung. Khong ghi de file nao co san.
+    $onlyRemote = @(Invoke-Tool $git @('ls-files', '--deleted') -AllowFail | Where-Object { $_ -and $_.Trim() })
+    if ($onlyRemote.Count -gt 0) { Invoke-Tool $git (@('checkout', '--') + $onlyRemote) -AllowFail | Out-Null }
+    $unborn = $false
+    Write-Ok "noi nhanh $branch vao lich su co san tren GitHub (file tren may giu nguyen)"
+}
 $changes = Invoke-Tool $git @('status', '--porcelain')
 $changes = @($changes | Where-Object { $_ -and $_.Trim() })
+if ($unborn -and $changes.Count -eq 0) { Stop-WithError "repo chua co commit nao va thu muc khong co file nao de commit." }
+if ($unborn -and $NoCommit) { Write-Warn2 "repo chua co commit nao -> bo qua -NoCommit, tao commit dau tien." }
 if ($changes.Count -gt 0) {
-    if ($NoCommit) {
+    if ($NoCommit -and -not $unborn) {
         Write-Warn2 "co $($changes.Count) thay doi chua commit, bo qua vi -NoCommit (workflow build ban da push)."
     } else {
         Write-Host "    Thay doi se duoc commit:" -ForegroundColor Gray
         $changes | Select-Object -First 25 | ForEach-Object { Write-Host "      $_" -ForegroundColor Gray }
         if ($changes.Count -gt 25) { Write-Host "      ... va $($changes.Count - 25) file khac" -ForegroundColor Gray }
-        if (-not $Message) { $Message = "Build IPA " + (Get-Date -Format 'yyyy-MM-dd HH:mm') }
+        if (-not $Message) { $Message = $(if ($unborn) { "Initial commit: Unity Xcode export" } else { "Build IPA " + (Get-Date -Format 'yyyy-MM-dd HH:mm') }) }
         Invoke-Tool $git @('add', '-A') | Out-Null
         Invoke-Tool $git @('commit', '-q', '-m', $Message) | Out-Null
         Write-Ok "da commit: $Message"
     }
 }
-$behind = "$(@(Invoke-Tool $git @('rev-list', '--count', "HEAD..origin/$branch") -AllowFail)[0])".Trim()
-if ($behind -match '^\d+$' -and [int]$behind -gt 0) {
-    Stop-WithError "nhanh $branch dang thieu $behind commit tu GitHub. Chay 'git pull' (xu ly xung dot neu co) roi chay lai."
+if ($remoteHasBranch) {
+    $behind = "$(@(Invoke-Tool $git @('rev-list', '--count', "HEAD..origin/$branch") -AllowFail)[0])".Trim()
+    if ($behind -match '^\d+$' -and [int]$behind -gt 0) {
+        Stop-WithError "nhanh $branch dang thieu $behind commit tu GitHub. Chay 'git pull' (xu ly xung dot neu co) roi chay lai."
+    }
+    $ahead = "$(@(Invoke-Tool $git @('rev-list', '--count', "origin/$branch..HEAD") -AllowFail)[0])".Trim()
+} else {
+    $ahead = 'new'   # nhanh chua co tren GitHub -> push lan dau
 }
-$ahead = "$(@(Invoke-Tool $git @('rev-list', '--count', "origin/$branch..HEAD") -AllowFail)[0])".Trim()
 if (-not ($ahead -match '^\d+$') -or [int]$ahead -gt 0) {
     Write-Host "    Dang push (file LFS lon co the mat vai phut)..." -ForegroundColor Gray
-    & $git push origin $branch
+    & $git push -u origin $branch
     if ($LASTEXITCODE -ne 0) { Stop-WithError "git push that bai (xem thong bao o tren)." }
     Write-Ok "da push"
 } else {
